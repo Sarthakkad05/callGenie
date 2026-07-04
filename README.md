@@ -282,9 +282,120 @@ ai-call-agent/
 | Phase | Status      | Description                                                  |
 |-------|-------------|--------------------------------------------------------------|
 | **1** | ✅ Complete | Text-only CLI + Fastify REST API + LangChain agent + RAG    |
-| **2** | 🔜 Planned  | Voice integration via WebRTC / Twilio Programmable Voice     |
+| **2** | ✅ Complete | Voice pipeline — Twilio + Deepgram STT + OpenAI TTS          |
 | **3** | 🔜 Planned  | Full Next.js dashboard — live transcripts, booking UI, analytics |
 | **4** | 🔜 Planned  | Multi-tenant SaaS — auth, billing, per-business agent config |
+
+---
+
+## Phase 2 Setup — Voice Pipeline
+
+> **Prerequisites**: Twilio account, Deepgram account, ngrok installed locally.
+
+### New environment variables
+
+Add these to your `.env` (see `.env.example` for the full list):
+
+```env
+TWILIO_ACCOUNT_SID=ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+TWILIO_AUTH_TOKEN=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+TWILIO_PHONE_NUMBER=+14057837421
+DEEPGRAM_API_KEY=your_deepgram_key_here
+PUBLIC_BASE_URL=https://abc123.ngrok.io
+```
+
+### Step-by-step setup
+
+1. **Start ngrok** to expose your local server:
+   ```bash
+   ngrok http 3000
+   ```
+   Copy the `https://` URL — e.g. `https://abc123.ngrok.io`
+
+2. **Set `PUBLIC_BASE_URL`** in your `.env`:
+   ```env
+   PUBLIC_BASE_URL=https://abc123.ngrok.io
+   ```
+
+3. **Configure your Twilio phone number**:
+   - Go to [Twilio Console](https://console.twilio.com) → Phone Numbers → Manage → Active Numbers
+   - Click on `(405) 783-7421`
+   - Under **Voice & Fax → A call comes in**:
+     - Set webhook to: `https://abc123.ngrok.io/incoming-call`
+     - Method: **HTTP POST**
+   - Click **Save configuration**
+
+4. **Start the server**:
+   ```bash
+   pnpm --filter server dev:server
+   ```
+
+5. **Call `(405) 783-7421`** from any phone.  
+   You should hear: *"Please wait while we connect you to Aria."*  
+   followed by Aria's voice responding to what you say.
+
+### Expected terminal output
+
+```
+[WS] WebSocket handler registered
+🚀 Aria server running on http://localhost:3000
+   Model: gpt-4o
+   Environment: development
+
+[TWILIO] Incoming call: CAxxxx
+[WS] New media stream connection
+[WS] Stream connected
+[CALL] New call session: CAxxxx
+[CALL] Stream started: MZxxxx
+[STT] transcript: "Hello"
+[CALL] User said: "Hello"
+[CALL] Aria responds: "Hello! How can I assist you today?"
+[TTS] Converting 38 chars to audio...
+```
+
+### New API endpoints (Phase 2)
+
+#### `POST /incoming-call`
+
+Twilio webhook — returns TwiML instructing Twilio to stream audio to `/media-stream`.
+
+```bash
+curl -X POST localhost:3000/incoming-call \
+  -d "CallSid=TEST123"
+```
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+  <Say>Please wait while we connect you to Aria.</Say>
+  <Connect>
+    <Stream url="wss://abc123.ngrok.io/media-stream">
+      <Parameter name="track" value="inbound_track" />
+    </Stream>
+  </Connect>
+</Response>
+```
+
+#### `WS /media-stream`
+
+Twilio Media Stream WebSocket — handles bidirectional mulaw audio.  
+Not meant to be called directly; Twilio connects here automatically.
+
+#### Updated `GET /health`
+
+```json
+{
+  "status": "ok",
+  "uptime": 42,
+  "model": "gpt-4o",
+  "nodeEnv": "development",
+  "activeSessions": 0,
+  "timestamp": "...",
+  "voiceEnabled": true,
+  "twilioNumber": "+14057837421",
+  "activeCallSessions": 1
+}
+```
 
 ---
 

@@ -8,6 +8,9 @@ const EnvSchema = z.object({
   OPENAI_API_KEY: z
     .string()
     .min(1, "OPENAI_API_KEY is required. Set it in your .env file."),
+  OPENAI_REALTIME_MODEL: z
+    .string()
+    .default("gpt-realtime-mini"),
   SUPABASE_URL: z
     .string()
     .url("SUPABASE_URL must be a valid URL. Set it in your .env file."),
@@ -24,7 +27,22 @@ const EnvSchema = z.object({
   NODE_ENV: z
     .enum(["development", "production", "test"])
     .default("development"),
-  LLM_MODEL: z.enum(["gpt-4o", "gpt-4o-mini"]).default("gpt-4o"),
+  LLM_MODEL: z.string().optional().default("gpt-4o"), // legacy Phase 1 field — no longer used by Realtime pipeline
+
+  // ── Voice ─────────────────────────────────────────────────
+  TWILIO_ACCOUNT_SID: z.string().optional(),
+  TWILIO_AUTH_TOKEN: z.string().optional(),
+  TWILIO_PHONE_NUMBER: z.string().optional(),
+  PUBLIC_BASE_URL: z
+    .string()
+    .optional()
+    .transform((v) => (v === "" ? undefined : v))
+    .pipe(z.string().url().optional()),
+
+  // ── Google Calendar (Service Account) ─────────────────────
+  GOOGLE_SERVICE_ACCOUNT_EMAIL: z.string().optional(),
+  GOOGLE_PRIVATE_KEY: z.string().optional(),
+  GOOGLE_CALENDAR_ID: z.string().optional(),
 });
 
 // ============================================================

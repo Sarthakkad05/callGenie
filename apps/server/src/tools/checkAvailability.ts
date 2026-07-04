@@ -1,44 +1,136 @@
-import { StructuredTool } from "@langchain/core/tools";
-import { CheckAvailabilitySchema, type CheckAvailabilityInput } from "@ai-call-agent/shared";
+import { google } from "googleapis";
+import { config } from "../config/index.js";
 
 // ============================================================
-// checkAvailability tool
+// checkAvailability — plain async tool (no LangChain base class)
 // ============================================================
 
-// Slots vary by service type to feel realistic
-const SLOT_SETS: Record<string, string[]> = {
-  "Initial Consultation": ["9:00 AM", "9:30 AM", "11:00 AM", "3:00 PM"],
-  "Standard Appointment": ["10:00 AM", "11:30 AM", "2:00 PM", "3:30 PM", "4:00 PM"],
-  "Premium Package": ["10:00 AM", "1:00 PM", "3:00 PM"],
-  "Express Check-In": ["9:00 AM", "10:15 AM", "11:30 AM", "1:45 PM", "3:00 PM", "4:30 PM"],
-  "Wellness Review": ["10:30 AM", "12:00 PM", "2:30 PM", "4:00 PM"],
-  "Group Session": ["10:00 AM", "2:00 PM"],
-};
+export interface CheckAvailabilityInput {
+  date: string;
+  service: string;
+}
 
-const DEFAULT_SLOTS = ["10:00 AM", "11:30 AM", "2:00 PM", "3:30 PM", "4:00 PM"];
-
-export class CheckAvailabilityTool extends StructuredTool {
-  name = "checkAvailability";
-  description =
+export const checkAvailabilityDefinition = {
+  type: "function" as const,
+  name: "checkAvailability",
+  description:
     "Check available appointment time slots for a specific date and service type. " +
     "Returns a list of open time slots. Always call this before bookAppointment " +
-    "to confirm a time slot is available.";
-  schema = CheckAvailabilitySchema;
+    "to confirm a time slot is available.",
+  parameters: {
+    type: "object",
+    properties: {
+      date: {
+        type: "string",
+        description: "Date to check availability for in YYYY-MM-DD format",
+      },
+      service: {
+        type: "string",
+        description:
+          "Service type to check slots for: 'Standard Appointment', 'Premium Package', etc.",
+      },
+    },
+    required: ["date", "service"],
+  },
+};
 
-  protected async _call(input: CheckAvailabilityInput): Promise<string> {
-    const slots = SLOT_SETS[input.service] ?? DEFAULT_SLOTS;
+const ALL_SLOTS = [
+  "9:00 AM", "10:00 AM", "11:00 AM", "12:00 PM",
+  "2:00 PM",  "3:00 PM",  "4:00 PM",  "5:00 PM",
+];
+
+const FALLBACK_SLOTS = ["10:00 AM", "11:00 AM", "2:00 PM", "3:00 PM", "4:00 PM"];
+
+function parseDate(dateStr: string): Date {
+  const iso = new Date(dateStr);
+  if (!isNaN(iso.getTime())) return iso;
+  const withYear = `${dateStr}, ${new Date().getFullYear()}`;
+  const parsed = new Date(withYear);
+  if (!isNaN(parsed.getTime())) return parsed;
+  return new Date();
+}
+
+function slotToHour(slot: string): number {
+  const [time, ampm] = slot.split(" ");
+  let h = parseInt(time!.split(":")[0]!, 10);
+  if (ampm === "PM" && h !== 12) h += 12;
+  if (ampm === "AM" && h === 12) h = 0;
+  return h;
+}
+
+export async function checkAvailability(args: CheckAvailabilityInput, businessId: string): Promise<string> {
+  console.log(
+    `\x1b[36m[TOOL] checkAvailability | date: ${args.date} service: ${args.service}\x1b[0m`
+  );
+
+  if (!config.GOOGLE_SERVICE_ACCOUNT_EMAIL || !config.GOOGLE_PRIVATE_KEY || !config.GOOGLE_CALENDAR_ID) {
+    console.warn("[TOOL] checkAvailability — Google Calendar not configured, returning fallback slots");
+    return JSON.stringify({
+      date: args.date,
+      service: args.service,
+      availableSlots: FALLBACK_SLOTS,
+      note: `${FALLBACK_SLOTS.length} slots available for ${args.service} on ${args.date}.`,
+    });
+  }
+
+  try {
+    const auth = new google.auth.JWT({
+      email: config.GOOGLE_SERVICE_ACCOUNT_EMAIL,
+      key: config.GOOGLE_PRIVATE_KEY.replace(/\\n/g, "\n"),
+      scopes: ["https://www.googleapis.com/auth/calendar.readonly"],
+    });
+    const calendar = google.calendar({ version: "v3", auth });
+
+    const targetDate = parseDate(args.date);
+    const timeMin = new Date(targetDate);
+    timeMin.setHours(0, 0, 0, 0);
+    const timeMax = new Date(targetDate);
+    timeMax.setHours(23, 59, 59, 999);
+
+    const freebusyRes = await calendar.freebusy.query({
+      requestBody: {
+        timeMin: timeMin.toISOString(),
+        timeMax: timeMax.toISOString(),
+        items: [{ id: config.GOOGLE_CALENDAR_ID }],
+      },
+    });
+
+    const busySlots =
+      freebusyRes.data.calendars?.[config.GOOGLE_CALENDAR_ID]?.busy ?? [];
+
+    const availableSlots = ALL_SLOTS.filter((slot) => {
+      const slotHour = slotToHour(slot);
+      const slotStart = new Date(targetDate);
+      slotStart.setHours(slotHour, 0, 0, 0);
+      const slotEnd = new Date(slotStart);
+      slotEnd.setHours(slotHour + 1, 0, 0, 0);
+
+      return !busySlots.some((busy) => {
+        if (!busy.start || !busy.end) return false;
+        const busyStart = new Date(busy.start);
+        const busyEnd = new Date(busy.end);
+        return slotStart < busyEnd && slotEnd > busyStart;
+      });
+    });
 
     const result = {
-      date: input.date,
-      service: input.service,
-      availableSlots: slots,
-      note: `${slots.length} slots available for ${input.service} on ${input.date}. Book early to secure your preferred time.`,
+      date: args.date,
+      service: args.service,
+      availableSlots,
+      note: `${availableSlots.length} slots available for ${args.service} on ${args.date}. Book early to secure your preferred time.`,
     };
 
     console.log(
-      `\x1b[36m[TOOL] checkAvailability | input: ${JSON.stringify(input)} | slots: ${slots.join(", ")}\x1b[0m`
+      `\x1b[36m[TOOL] checkAvailability | ${availableSlots.length} slots available\x1b[0m`
     );
-
     return JSON.stringify(result);
+  } catch (err) {
+    console.error("[TOOL] checkAvailability Google Calendar error:", err);
+    return JSON.stringify({
+      date: args.date,
+      service: args.service,
+      availableSlots: FALLBACK_SLOTS,
+      note: `${FALLBACK_SLOTS.length} slots available for ${args.service} on ${args.date}.`,
+    });
   }
 }

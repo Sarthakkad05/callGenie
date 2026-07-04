@@ -11,16 +11,26 @@
   },
   "dependencies": {
     "@ai-call-agent/shared": "workspace:*",
+    "@supabase/ssr": "^0.12.0",
+    "@supabase/supabase-js": "^2.110.0",
+    "@tanstack/react-query": "^5.100.10",
+    "axios": "^1.16.1",
+    "date-fns": "^4.1.0",
+    "lucide-react": "^1.16.0",
     "next": "14.2.5",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "recharts": "^3.8.1"
   },
   "devDependencies": {
     "@types/node": "^20.14.10",
     "@types/react": "^18.3.3",
     "@types/react-dom": "^18.3.0",
+    "autoprefixer": "^10.5.0",
     "eslint": "^8.57.0",
     "eslint-config-next": "14.2.5",
+    "postcss": "^8.5.14",
+    "tailwindcss": "^3.4.0",
     "typescript": "^5.5.3"
   }
 }

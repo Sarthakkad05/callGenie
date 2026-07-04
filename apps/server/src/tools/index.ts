@@ -1,22 +1,28 @@
-import { BookAppointmentTool } from "./bookAppointment.js";
-import { LookupCustomerTool } from "./lookupCustomer.js";
-import { CheckAvailabilityTool } from "./checkAvailability.js";
-import { SendFollowUpTool } from "./sendFollowUp.js";
-import type { StructuredTool } from "@langchain/core/tools";
+import { bookAppointment, bookAppointmentDefinition } from "./bookAppointment.js";
+import { lookupCustomer, lookupCustomerDefinition } from "./lookupCustomer.js";
+import { checkAvailability, checkAvailabilityDefinition } from "./checkAvailability.js";
+import { sendFollowUp, sendFollowUpDefinition } from "./sendFollowUp.js";
+import { searchKnowledgeBase, searchKnowledgeBaseDefinition } from "./searchKnowledgeBase.js";
 
 // ============================================================
-// Tool registry — instantiate and export all tools
+// Tool registry — definitions for Realtime API session config
+//              + handler map for tool call dispatch
 // ============================================================
 
-export const bookAppointmentTool = new BookAppointmentTool();
-export const lookupCustomerTool = new LookupCustomerTool();
-export const checkAvailabilityTool = new CheckAvailabilityTool();
-export const sendFollowUpTool = new SendFollowUpTool();
-
-/** All tool instances — passed to agent executors */
-export const toolDefinitions: StructuredTool[] = [
-  bookAppointmentTool,
-  lookupCustomerTool,
-  checkAvailabilityTool,
-  sendFollowUpTool,
+/** JSON Schema tool definitions passed to the Realtime API session config */
+export const toolDefinitions = [
+  bookAppointmentDefinition,
+  lookupCustomerDefinition,
+  checkAvailabilityDefinition,
+  sendFollowUpDefinition,
+  searchKnowledgeBaseDefinition,
 ];
+
+/** Map of tool name → async handler function */
+export const toolHandlers: Record<string, (args: Record<string, unknown>, businessId: string) => Promise<string>> = {
+  bookAppointment: bookAppointment as unknown as (args: Record<string, unknown>, businessId: string) => Promise<string>,
+  lookupCustomer: lookupCustomer as unknown as (args: Record<string, unknown>, businessId: string) => Promise<string>,
+  checkAvailability: checkAvailability as unknown as (args: Record<string, unknown>, businessId: string) => Promise<string>,
+  sendFollowUp: sendFollowUp as unknown as (args: Record<string, unknown>, businessId: string) => Promise<string>,
+  search_knowledge_base: searchKnowledgeBase as unknown as (args: Record<string, unknown>, businessId: string) => Promise<string>,
+};
