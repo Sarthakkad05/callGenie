@@ -51,10 +51,12 @@ export async function searchKnowledgeBase(args: SearchKnowledgeBaseInput, busine
     }
 
     // Call Supabase match_documents RPC (pgvector similarity search)
+    // p_business_id filters by the business_id column directly
     const { data: results, error } = await supabase.rpc("match_documents", {
       query_embedding: queryEmbedding,
       match_count: 6,
-      filter: { business_id: businessId }
+      filter: {},
+      p_business_id: businessId,
     });
 
     if (error) {

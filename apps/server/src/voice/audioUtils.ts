@@ -60,12 +60,17 @@ export function mulawToLinear16(mulawBuffer: Buffer): Buffer {
  *  2. Opens a Media Stream WebSocket to websocketUrl
  * Twilio will execute this XML when the call is answered.
  */
-export function buildTwiMLResponse(websocketUrl: string): string {
+export function buildTwiMLResponse(websocketUrl: string, businessId?: string): string {
+  // Extract businessId from URL query string as fallback
+  const urlBusinessId = businessId ?? new URL(websocketUrl.replace(/^wss?:\/\//, "https://")).searchParams.get("businessId") ?? "";
+
   return `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
   <Say voice="alice">Hello! You have reached Aria, your AI receptionist. How can I help you today?</Say>
   <Connect>
-    <Stream url="${websocketUrl}" />
+    <Stream url="${websocketUrl}">
+      <Parameter name="businessId" value="${urlBusinessId}" />
+    </Stream>
   </Connect>
 </Response>`;
 }

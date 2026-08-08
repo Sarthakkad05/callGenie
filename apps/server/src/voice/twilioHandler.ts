@@ -14,7 +14,7 @@ interface TwilioWebhookBody {
   CallStatus?: string;
 }
 
-import { getBusinessByPhone } from "../db/businesses.js";
+import { getBusinessByPhone, getBusinessById } from "../db/businesses.js";
 
 /**
  * Fastify route handler for POST /incoming-call.
@@ -22,19 +22,27 @@ import { getBusinessByPhone } from "../db/businesses.js";
  * Twilio calls this endpoint when someone dials the Twilio number.
  * We respond with TwiML that greets the caller and opens a
  * Media Stream WebSocket connection so we can process audio.
+ *
+ * Supports an optional `?businessId=<uuid>` query param to bypass
+ * the phone-number lookup — useful for outbound test calls.
  */
 export async function handleIncomingCall(
-  request: FastifyRequest<{ Body: TwilioWebhookBody }>,
+  request: FastifyRequest<{ Body: TwilioWebhookBody; Querystring: { businessId?: string } }>,
   reply: FastifyReply
 ): Promise<void> {
   const body = request.body as TwilioWebhookBody;
   const callSid = body?.CallSid ?? "UNKNOWN";
   const to = body?.To ?? "";
+  const from = body?.From ?? "";
 
-  const business = await getBusinessByPhone(to);
+  // Option A: businessId passed directly in the URL — skip phone lookup
+  const businessIdParam = request.query?.businessId;
+  const business = businessIdParam
+    ? await getBusinessById(businessIdParam)
+    : (await getBusinessByPhone(to)) ?? (await getBusinessByPhone(from));
 
   if (!business || !business.onboarding_complete) {
-    console.log(`[TWILIO] Rejected call to ${to} (no active business found)`);
+    console.log(`[TWILIO] Rejected call to ${to} from ${from} (no active business found)`);
     return reply
       .header("Content-Type", "text/xml; charset=utf-8")
       .send(`<?xml version="1.0" encoding="UTF-8"?><Response><Say>This number is not configured. Goodbye.</Say></Response>`) as unknown as void;

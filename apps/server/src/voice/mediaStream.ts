@@ -33,18 +33,18 @@ export function registerMediaStreamHandler(fastify: FastifyInstance): void {
     "/media-stream",
     { websocket: true },
     (connection: unknown, _request: FastifyRequest) => {
-      console.log("[WS] New media stream connection");
+      const query = _request.query as { businessId?: string };
+      console.log("[WS] New media stream connection — businessId from URL:", query.businessId ?? "(none)");
 
       const socket = (connection as { socket: WebSocket }).socket;
       let callSession: CallSession | null = null;
-      const query = _request.query as { businessId?: string };
 
       // ── Message handler ─────────────────────────────────────
       socket.on("message", async (rawData: Buffer | string) => {
         const rawMessage: string =
           rawData instanceof Buffer ? rawData.toString("utf8") : String(rawData);
 
-        let parsed: { event?: string; start?: { callSid?: string } };
+        let parsed: { event?: string; start?: { callSid?: string; customParameters?: Record<string, string> } };
         try {
           parsed = JSON.parse(rawMessage) as typeof parsed;
         } catch {
@@ -58,15 +58,22 @@ export function registerMediaStreamHandler(fastify: FastifyInstance): void {
             break;
 
           case "start": {
-            if (!query.businessId) {
-              console.error("[WS] Missing businessId in stream URL");
+            // businessId can come from URL query param OR Twilio customParameters
+            const businessId =
+              query.businessId ??
+              parsed.start?.customParameters?.["businessId"];
+
+            console.log("[WS] Start event — resolved businessId:", businessId ?? "(none)");
+
+            if (!businessId) {
+              console.error("[WS] Missing businessId in stream URL and customParameters");
               socket.close();
               break;
             }
 
-            const business = await getBusinessById(query.businessId);
+            const business = await getBusinessById(businessId);
             if (!business) {
-              console.error(`[WS] Business not found: ${query.businessId}`);
+              console.error(`[WS] Business not found: ${businessId}`);
               socket.close();
               break;
             }

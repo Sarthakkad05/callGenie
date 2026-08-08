@@ -70,8 +70,9 @@ create table if not exists appointments (
 -- ============================================================
 create or replace function match_documents (
   query_embedding vector(1536),
-  match_count     int default 4,
-  filter          jsonb default '{}'
+  match_count     int default 6,
+  filter          jsonb default '{}',
+  p_business_id   uuid default null
 )
 returns table (
   id         uuid,
@@ -89,7 +90,9 @@ begin
     documents.metadata,
     1 - (documents.embedding <=> query_embedding) as similarity
   from documents
-  where documents.metadata @> filter
+  where
+    (p_business_id is null or documents.business_id = p_business_id)
+    and (filter = '{}' or documents.metadata @> filter)
   order by documents.embedding <=> query_embedding
   limit match_count;
 end;
