@@ -2,6 +2,7 @@ import WebSocket from "ws";
 import { config } from "../config/index.js";
 import { buildSessionConfig } from "./sessionConfig.js";
 import { handleToolCall } from "./toolRegistry.js";
+import { createLogger, type Logger } from "../logger.js";
 
 // ============================================================
 // RealtimeClient — manages one GPT-4o Realtime WebSocket session
@@ -18,26 +19,45 @@ export interface RealtimeClientOptions {
   onAudioDelta: (base64Audio: string) => void;
   onTranscript?: (text: string, role: "user" | "assistant") => void;
   onError?: (error: Error) => void;
+  // ── Lifecycle hooks for session state tracking (Phase 2) ────
+  /** Called once when the Realtime API session is fully configured and ready. */
+  onSessionReady?: () => void;
+  /** Called when VAD detects the caller has started speaking. */
+  onSpeechStarted?: () => void;
+  /** Called when VAD detects the caller has stopped speaking. */
+  onSpeechStopped?: () => void;
+  /** Called when the AI has finished generating its full response. */
+  onResponseDone?: () => void;
 }
 
 export class RealtimeClient {
   private ws: WebSocket | null = null;
+  private readonly log: Logger;
   private sessionId: string;
   private businessId: string;
   private sessionConfig: object;
   private onAudioDelta: (base64Audio: string) => void;
   private onTranscript: (text: string, role: "user" | "assistant") => void;
   private onError: (error: Error) => void;
+  private onSessionReady: () => void;
+  private onSpeechStarted: () => void;
+  private onSpeechStopped: () => void;
+  private onResponseDone: () => void;
   private connected: boolean = false;
   private assistantTranscriptBuffer: string = "";
 
   constructor(options: RealtimeClientOptions) {
     this.sessionId = options.sessionId;
     this.businessId = options.businessId;
+    this.log = createLogger("REALTIME").child({ callId: options.sessionId, businessId: options.businessId });
     this.sessionConfig = options.sessionConfig;
     this.onAudioDelta = options.onAudioDelta;
     this.onTranscript = options.onTranscript ?? (() => {});
-    this.onError = options.onError ?? ((err) => console.error("[REALTIME ERROR]", err));
+    this.onError = options.onError ?? ((err) => this.log.error("Realtime error", { error: err.message }));
+    this.onSessionReady  = options.onSessionReady  ?? (() => {});
+    this.onSpeechStarted = options.onSpeechStarted ?? (() => {});
+    this.onSpeechStopped = options.onSpeechStopped ?? (() => {});
+    this.onResponseDone  = options.onResponseDone  ?? (() => {});
   }
 
   async connect(): Promise<void> {
@@ -53,7 +73,7 @@ export class RealtimeClient {
 
       this.ws.on("open", () => {
         this.connected = true;
-        console.log(`[REALTIME] Connected (session: ${this.sessionId})`);
+        this.log.info("Connected to OpenAI Realtime");
 
         // Configure the session immediately on open
         this.send({
@@ -71,7 +91,7 @@ export class RealtimeClient {
             rawData instanceof Buffer ? rawData.toString("utf8") : String(rawData)
           ) as Record<string, unknown>;
         } catch {
-          console.warn("[REALTIME] Failed to parse message");
+          this.log.warn("Failed to parse message from OpenAI");
           return;
         }
 
@@ -80,11 +100,11 @@ export class RealtimeClient {
 
       this.ws.on("close", () => {
         this.connected = false;
-        console.log(`[REALTIME] Disconnected (session: ${this.sessionId})`);
+        this.log.info("Disconnected from OpenAI Realtime");
       });
 
       this.ws.on("error", (err: Error) => {
-        console.error(`[REALTIME ERROR]`, err.message);
+        this.log.error("WebSocket error", { error: err.message });
         this.onError(err);
         if (!this.connected) {
           reject(err);
@@ -101,27 +121,30 @@ export class RealtimeClient {
     switch (type) {
       // ── Session lifecycle ──────────────────────────────────
       case "session.created":
-        console.log("[REALTIME] Session created");
+        this.log.debug("Session created");
         break;
 
       case "session.updated":
-        console.log("[REALTIME] Session ready");
+        this.log.debug("Session ready");
+        this.onSessionReady();
         break;
 
       // ── Speech detection ───────────────────────────────────
       case "input_audio_buffer.speech_started":
-        console.log("[REALTIME] Speech detected");
+        this.log.debug("Speech detected");
+        this.onSpeechStarted();
         break;
 
       case "input_audio_buffer.speech_stopped":
-        console.log("[REALTIME] Speech ended");
+        this.log.debug("Speech ended");
+        this.onSpeechStopped();
         break;
 
       // ── User input transcript (STT) ────────────────────────
       case "conversation.item.input_audio_transcription.completed": {
         const transcript = (event["transcript"] as string) ?? "";
         if (transcript.trim()) {
-          console.log(`[REALTIME] User said: "${transcript}"`);
+          this.log.debug("User said", { transcript });
           this.onTranscript(transcript, "user");
         }
         break;
@@ -151,7 +174,7 @@ export class RealtimeClient {
         const transcript = this.assistantTranscriptBuffer.trim();
         this.assistantTranscriptBuffer = "";
         if (transcript) {
-          console.log(`[REALTIME] Aria said: "${transcript}"`);
+          this.log.debug("Aria said", { transcript });
           this.onTranscript(transcript, "assistant");
         }
         break;
@@ -167,7 +190,7 @@ export class RealtimeClient {
         try {
           args = JSON.parse(argsStr) as Record<string, unknown>;
         } catch {
-          console.error(`[REALTIME] Failed to parse tool args for ${name}`);
+          this.log.error("Failed to parse tool args", { tool: name });
           args = {};
         }
 
@@ -178,7 +201,7 @@ export class RealtimeClient {
       // ── Errors ─────────────────────────────────────────────
       case "error": {
         const errorObj = event["error"] as Record<string, unknown>;
-        console.error(`[REALTIME ERROR]`, JSON.stringify(errorObj));
+        this.log.error("Realtime API error", { apiError: errorObj });
         break;
       }
 
@@ -186,7 +209,6 @@ export class RealtimeClient {
       case "conversation.item.added":
       case "conversation.item.done":
       case "response.created":
-      case "response.done":
       case "response.output_item.added":
       case "response.output_item.done":
       case "response.content_part.added":
@@ -196,9 +218,16 @@ export class RealtimeClient {
       case "rate_limits.updated":
         break;
 
+      // ── Response lifecycle ─────────────────────────────────
+      case "response.done":
+        // AI has finished its full response turn (audio + any tool calls done).
+        // Signal back to CallSession so it can transition to LISTENING.
+        this.onResponseDone();
+        break;
+
       default:
         // Log truly unexpected events for debugging
-        console.log(`[REALTIME] unhandled event: ${type}`);
+        this.log.debug("Unhandled event", { type });
         break;
     }
   }
@@ -267,7 +296,7 @@ export class RealtimeClient {
     this.send({ type: "input_audio_buffer.clear" });
     this.ws.close();
     this.connected = false;
-    console.log(`[REALTIME] Session ended (${this.sessionId})`);
+    this.log.info("Session ended");
   }
 
   // ── Internal helpers ───────────────────────────────────────

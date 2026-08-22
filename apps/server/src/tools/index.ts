@@ -18,6 +18,16 @@ export const toolDefinitions = [
   searchKnowledgeBaseDefinition,
 ];
 
+/** Tool definitions formatted for OpenAI Chat Completions (with nested function object) */
+export const chatCompletionTools = toolDefinitions.map((t) => ({
+  type: "function" as const,
+  function: {
+    name: t.name,
+    description: t.description,
+    parameters: t.parameters,
+  },
+}));
+
 /** Map of tool name → async handler function */
 export const toolHandlers: Record<string, (args: Record<string, unknown>, businessId: string) => Promise<string>> = {
   bookAppointment: bookAppointment as unknown as (args: Record<string, unknown>, businessId: string) => Promise<string>,

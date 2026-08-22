@@ -29,7 +29,10 @@ const EnvSchema = z.object({
     .default("development"),
   LLM_MODEL: z.string().optional().default("gpt-4o"), // legacy Phase 1 field — no longer used by Realtime pipeline
 
-  // ── Voice ─────────────────────────────────────────────────
+  // ── Voice & Telephony ─────────────────────────────────────
+  TELEPHONY_PROVIDER: z.enum(["twilio", "indian"]).default("twilio"),
+  VOICE_ENGINE: z.enum(["openai_realtime", "sarvam", "auto"]).default("auto"),
+  SARVAM_API_KEY: z.string().optional(),
   TWILIO_ACCOUNT_SID: z.string().optional(),
   TWILIO_AUTH_TOKEN: z.string().optional(),
   TWILIO_PHONE_NUMBER: z.string().optional(),

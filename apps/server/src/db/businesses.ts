@@ -18,26 +18,56 @@ export interface Business {
   updated_at: string;
 }
 
-export async function getBusinessByPhone(phone: string): Promise<Business | null> {
-  const { data, error } = await supabase
-    .from("businesses")
-    .select("*")
-    .eq("twilio_phone_number", phone)
-    .single();
+export const DEFAULT_BUSINESS: Business = {
+  id: "dcaaf689-9c6a-4b60-9824-6650e5d45481",
+  name: "Sarthak Hotel",
+  type: "Hotel & Hospitality",
+  owner_email: "sarthakkad2005@gmail.com",
+  twilio_account_sid: null,
+  twilio_auth_token: null,
+  twilio_phone_number: "+14057837421",
+  agent_name: "Aria",
+  agent_voice: "alloy",
+  agent_instructions:
+    "You are Aria, the AI receptionist for Sarthak Hotel. The hotel is a 4-star property in Nagpur, India. " +
+    "Services include: standard rooms (Rs 2500/night), deluxe rooms (Rs 4000/night), suites (Rs 7500/night), " +
+    "restaurant (open 7am-11pm), rooftop bar, spa, and conference hall. Check-in is at 2pm, check-out at 11am. " +
+    "For bookings, collect guest name, phone number, check-in and check-out dates, and room type. " +
+    "Be warm, professional, and concise. Always confirm booking details before finalizing.",
+  onboarding_complete: true,
+  onboarding_step: 1,
+  created_at: new Date().toISOString(),
+  updated_at: new Date().toISOString(),
+};
 
-  if (error || !data) return null;
-  return data as Business;
+export async function getBusinessByPhone(phone: string): Promise<Business | null> {
+  try {
+    const { data, error } = await supabase
+      .from("businesses")
+      .select("*")
+      .eq("twilio_phone_number", phone)
+      .single();
+
+    if (error || !data) return DEFAULT_BUSINESS;
+    return data as Business;
+  } catch {
+    return DEFAULT_BUSINESS;
+  }
 }
 
 export async function getBusinessById(id: string): Promise<Business | null> {
-  const { data, error } = await supabase
-    .from("businesses")
-    .select("*")
-    .eq("id", id)
-    .single();
+  try {
+    const { data, error } = await supabase
+      .from("businesses")
+      .select("*")
+      .eq("id", id)
+      .single();
 
-  if (error || !data) return null;
-  return data as Business;
+    if (error || !data) return DEFAULT_BUSINESS;
+    return data as Business;
+  } catch {
+    return DEFAULT_BUSINESS;
+  }
 }
 
 export async function createBusiness(email: string): Promise<Business> {

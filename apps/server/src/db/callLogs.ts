@@ -1,5 +1,8 @@
 import type { CallLog } from "@ai-call-agent/shared";
 import { supabase } from "./supabase.js";
+import { createLogger } from "../logger.js";
+
+const dbLog = createLogger("DB");
 
 // ============================================================
 // Call log helpers
@@ -19,7 +22,7 @@ export async function insertLog(log: CallLog): Promise<void> {
   });
 
   if (error) {
-    console.error(`[DB] Failed to insert call log:`, error.message);
+    dbLog.error("Failed to insert call log", { error: error.message, sessionId: log.sessionId });
   }
 }
 
@@ -34,7 +37,7 @@ export async function getLogs(sessionId: string): Promise<CallLog[]> {
     .order("created_at", { ascending: true });
 
   if (error || !data) {
-    console.error(`[DB] Failed to get logs for session ${sessionId}:`, error?.message);
+    dbLog.error("Failed to get logs for session", { error: error?.message, sessionId });
     return [];
   }
 

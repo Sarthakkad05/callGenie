@@ -1,4 +1,7 @@
 import { supabase } from "./supabase.js";
+import { createLogger } from "../logger.js";
+
+const log = createLogger("DB");
 
 // ============================================================
 // Types
@@ -23,30 +26,6 @@ export interface CallTranscript {
   created_at: string;
 }
 
-// ============================================================
-// Analytics helper
-// ============================================================
-
-export async function logAnalyticsEvent(
-  sessionId: string | null,
-  eventType: string,
-  intent?: string,
-  toolName?: string,
-  metadata?: Record<string, unknown>,
-  businessId?: string
-): Promise<void> {
-  const { error } = await supabase.from("analytics_events").insert({
-    business_id: businessId,
-    session_id: sessionId,
-    event_type: eventType,
-    intent: intent ?? null,
-    tool_name: toolName ?? null,
-    metadata: metadata ?? {},
-  });
-  if (error) {
-    console.error(`[DB] logAnalyticsEvent error:`, error.message);
-  }
-}
 
 // ============================================================
 // Transcript CRUD
@@ -88,7 +67,7 @@ export async function upsertTranscript(
       .eq("id", existing.id);
 
     if (error) {
-      console.error(`[DB] upsertTranscript update error:`, error.message);
+      log.error("upsertTranscript update error", { error: error.message, sessionId });
     }
   } else {
     const intentLog: string[] = [];
@@ -103,7 +82,7 @@ export async function upsertTranscript(
     });
 
     if (error) {
-      console.error(`[DB] upsertTranscript insert error:`, error.message);
+      log.error("upsertTranscript insert error", { error: error.message, sessionId });
     }
   }
 }
@@ -122,7 +101,7 @@ export async function finalizeTranscript(
     .eq("session_id", sessionId);
 
   if (error) {
-    console.error(`[DB] finalizeTranscript error:`, error.message);
+    log.error("finalizeTranscript error", { error: error.message, sessionId });
   }
 }
 
@@ -139,7 +118,7 @@ export async function getTranscript(
     .maybeSingle();
 
   if (error) {
-    console.error(`[DB] getTranscript error:`, error.message);
+    log.error("getTranscript error", { error: error.message, sessionId });
     return null;
   }
   return data as CallTranscript | null;
@@ -158,8 +137,36 @@ export async function getRecentTranscripts(
     .limit(limit);
 
   if (error) {
-    console.error(`[DB] getRecentTranscripts error:`, error.message);
+    log.error("getRecentTranscripts error", { error: error.message });
     return [];
   }
   return (data ?? []) as CallTranscript[];
+}
+
+/**
+ * Retrieve a paginated list of calls for the dashboard.
+ */
+export async function getCalls(
+  businessId: string | undefined,
+  limit: number,
+  offset: number
+): Promise<{ calls: CallTranscript[]; total: number }> {
+  let query = supabase
+    .from("call_transcripts")
+    .select("*", { count: "exact" })
+    .order("created_at", { ascending: false })
+    .range(offset, offset + limit - 1);
+
+  if (businessId) {
+    query = query.eq("business_id", businessId);
+  }
+
+  const { data, error, count } = await query;
+
+  if (error) {
+    log.error("Failed to fetch calls for dashboard", { error: error.message });
+    return { calls: [], total: 0 };
+  }
+
+  return { calls: data as CallTranscript[], total: count ?? 0 };
 }

@@ -1,19 +1,25 @@
+import { z } from "zod";
 import { google } from "googleapis";
-import { supabase } from "../db/supabase.js";
-import { logAnalyticsEvent } from "../db/transcripts.js";
+import { createAppointment, checkSlotAvailability } from "../db/appointments.js";
+import { analytics } from "../analytics/index.js";
 import { config } from "../config/index.js";
+import { createLogger } from "../logger.js";
+
+const log = createLogger("TOOL");
 
 // ============================================================
 // bookAppointment — plain async tool (no LangChain base class)
 // ============================================================
 
-export interface BookAppointmentInput {
-  customerName: string;
-  date: string;
-  time: string;
-  service: string;
-  customerPhone?: string;
-}
+export const BookAppointmentInputSchema = z.object({
+  customerName: z.string().min(1, "Customer name is required"),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Date must be YYYY-MM-DD"),
+  time: z.string().min(1, "Time is required"),
+  service: z.string().min(1, "Service is required"),
+  customerPhone: z.string().optional(),
+});
+
+export type BookAppointmentInput = z.infer<typeof BookAppointmentInputSchema>;
 
 export const bookAppointmentDefinition = {
   type: "function" as const,
@@ -59,12 +65,28 @@ const SERVICE_DURATIONS: Record<string, number> = {
   "Group Session": 60,
 };
 
-function parseDateTime(dateStr: string, timeStr: string): Date {
-  const combined = `${dateStr} ${timeStr}`;
-  const d = new Date(combined);
-  if (!isNaN(d.getTime())) return d;
-  const withYear = `${dateStr}, ${new Date().getFullYear()} ${timeStr}`;
-  return new Date(withYear);
+/**
+ * Constructs an explicit Asia/Kolkata (+05:30) ISO timestamp string.
+ * Avoids fragile string concatenation or timezone shifts.
+ */
+function buildAsiaKolkataISODateTime(dateStr: string, timeStr: string): Date {
+  const match = timeStr.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i);
+  let hours = 10;
+  let minutes = 0;
+
+  if (match) {
+    hours = parseInt(match[1]!, 10);
+    minutes = parseInt(match[2]!, 10);
+    const period = match[3]?.toUpperCase();
+    if (period === "PM" && hours < 12) hours += 12;
+    if (period === "AM" && hours === 12) hours = 0;
+  }
+
+  const paddedH = String(hours).padStart(2, "0");
+  const paddedM = String(minutes).padStart(2, "0");
+  const isoWithTimezone = `${dateStr}T${paddedH}:${paddedM}:00+05:30`;
+
+  return new Date(isoWithTimezone);
 }
 
 function generateConfirmationNumber(): string {
@@ -77,14 +99,35 @@ function generateConfirmationNumber(): string {
 }
 
 export async function bookAppointment(args: BookAppointmentInput, businessId: string): Promise<string> {
-  console.log(
-    `\x1b[36m[TOOL] bookAppointment | ${args.customerName} | ${args.service} | ${args.date} ${args.time}\x1b[0m`
-  );
+  const toolLog = log.child({ tool: "bookAppointment", businessId });
+
+  // ── 1. Input Validation ─────────────────────────────────────
+  const parsedInput = BookAppointmentInputSchema.safeParse(args);
+  if (!parsedInput.success) {
+    toolLog.warn("Malformed tool input parameters", { errors: parsedInput.error.errors });
+    return JSON.stringify({
+      error: "Malformed input",
+      details: parsedInput.error.errors.map((e) => `${e.path.join(".")}: ${e.message}`),
+    });
+  }
+
+  const validArgs = parsedInput.data;
+  toolLog.info("Booking appointment", { customerName: validArgs.customerName, service: validArgs.service, date: validArgs.date, time: validArgs.time });
+
+  // ── 2. Server-Side Double Booking Check ─────────────────────
+  const isAvailable = await checkSlotAvailability(businessId, validArgs.date, validArgs.time);
+  if (!isAvailable) {
+    toolLog.warn("Slot double-booking prevented", { date: validArgs.date, time: validArgs.time });
+    return JSON.stringify({
+      error: "Slot unavailable",
+      message: `The appointment slot on ${validArgs.date} at ${validArgs.time} is already booked. Please ask the customer to choose another time.`,
+    });
+  }
 
   const confirmationNumber = generateConfirmationNumber();
-  const durationMins = SERVICE_DURATIONS[args.service] ?? 60;
+  const durationMins = SERVICE_DURATIONS[validArgs.service] ?? 60;
 
-  const startDt = parseDateTime(args.date, args.time);
+  const startDt = buildAsiaKolkataISODateTime(validArgs.date, validArgs.time);
   const endDt = new Date(startDt.getTime() + durationMins * 60 * 1000);
   const startISO = startDt.toISOString();
   const endISO = endDt.toISOString();
@@ -104,55 +147,59 @@ export async function bookAppointment(args: BookAppointmentInput, businessId: st
       const event = await calendar.events.insert({
         calendarId: config.GOOGLE_CALENDAR_ID,
         requestBody: {
-          summary: `${args.service} — ${args.customerName}`,
-          description: `Booked via Aria AI agent\nConfirmation: ${confirmationNumber}`,
+          summary: `${validArgs.service} — ${validArgs.customerName}`,
+          description: `Booked via CallGenie AI agent\nConfirmation: ${confirmationNumber}`,
           start: { dateTime: startISO, timeZone: "Asia/Kolkata" },
           end: { dateTime: endISO, timeZone: "Asia/Kolkata" },
         },
       });
 
       calendarEventId = event.data.id ?? null;
-      console.log(`\x1b[36m[TOOL] bookAppointment | Calendar event: ${calendarEventId}\x1b[0m`);
+      toolLog.info("Created calendar event", { calendarEventId });
     } catch (err) {
-      console.error("[TOOL] bookAppointment Google Calendar error (continuing):", err);
+      toolLog.error("Google Calendar error (continuing)", { error: err instanceof Error ? err.message : String(err) });
     }
   } else {
-    console.warn("[TOOL] bookAppointment — Google Calendar not configured, skipping calendar event");
+    toolLog.warn("Google Calendar not configured, skipping calendar event");
   }
 
-  // ── Supabase (source of truth) ─────────────────────────────
-  const { error: dbError } = await supabase.from("appointments").insert({
-    business_id: businessId,
-    confirmation_number: confirmationNumber,
-    customer_name: args.customerName,
-    customer_phone: args.customerPhone ?? null,
-    service: args.service,
-    appointment_date: args.date,
-    appointment_time: args.time,
-    session_id: null,
-    calendar_event_id: calendarEventId,
-  });
-
-  if (dbError) {
-    console.error(`[TOOL] bookAppointment DB error:`, dbError.message);
+  // ── Database (source of truth) ─────────────────────────────
+  try {
+    await createAppointment({
+      businessId,
+      confirmationNumber,
+      customerName: validArgs.customerName,
+      customerPhone: validArgs.customerPhone ?? null,
+      service: validArgs.service,
+      appointmentDate: validArgs.date,
+      appointmentTime: validArgs.time,
+      calendarEventId,
+    });
+  } catch (dbError) {
+    toolLog.error("DB error", { error: dbError instanceof Error ? dbError.message : String(dbError) });
   }
 
   // ── Analytics ──────────────────────────────────────────────
-  void logAnalyticsEvent(null, "appointment_booked", undefined, "bookAppointment", {
-    service: args.service,
-    confirmationNumber,
+  void analytics.trackEvent({
+    businessId,
+    eventType: "appointment_booked",
+    toolName: "bookAppointment",
+    metadata: {
+      service: validArgs.service,
+      confirmationNumber,
+    }
   });
 
   const result = {
     confirmationNumber,
     eventId: calendarEventId,
-    customerName: args.customerName,
-    service: args.service,
-    date: args.date,
-    time: args.time,
-    message: `Appointment booked successfully for ${args.customerName} on ${args.date} at ${args.time} for ${args.service}.`,
+    customerName: validArgs.customerName,
+    service: validArgs.service,
+    date: validArgs.date,
+    time: validArgs.time,
+    message: `Appointment booked successfully for ${validArgs.customerName} on ${validArgs.date} at ${validArgs.time} for ${validArgs.service}.`,
   };
 
-  console.log(`\x1b[36m[TOOL] bookAppointment | Confirmation: ${confirmationNumber}\x1b[0m`);
+  toolLog.info("Appointment booked successfully", { confirmationNumber });
   return JSON.stringify(result);
 }

@@ -1,4 +1,7 @@
 import { toolHandlers } from "../tools/index.js";
+import { createLogger } from "../logger.js";
+
+const log = createLogger("TOOL_REG");
 
 // ============================================================
 // toolRegistry — dispatches Realtime API tool call events
@@ -17,21 +20,21 @@ export async function handleToolCall(
   const handler = toolHandlers[name];
 
   if (!handler) {
-    console.error(`[TOOL] Unknown tool called: "${name}"`);
+    log.warn("Unknown tool called", { tool: name, businessId });
     return JSON.stringify({ error: `Unknown tool: ${name}` });
   }
 
   const argsPreview = JSON.stringify(args).slice(0, 100);
-  console.log(`\x1b[36m[TOOL] ${name} | args: ${argsPreview}\x1b[0m`);
+  log.info("Executing tool", { tool: name, argsPreview, businessId });
 
   try {
     const result = await handler(args, businessId);
     const resultPreview = result.slice(0, 100);
-    console.log(`\x1b[36m[TOOL] ${name} | result: ${resultPreview}...\x1b[0m`);
+    log.debug("Tool executed successfully", { tool: name, resultPreview, businessId });
     return result;
   } catch (err) {
     const errorMessage = err instanceof Error ? err.message : String(err);
-    console.error(`[TOOL] ${name} error:`, errorMessage);
+    log.error("Tool execution failed", { tool: name, error: errorMessage, businessId });
     return JSON.stringify({ error: errorMessage });
   }
 }

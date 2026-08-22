@@ -1,5 +1,8 @@
 import { google } from "googleapis";
 import { config } from "../config/index.js";
+import { createLogger } from "../logger.js";
+
+const log = createLogger("TOOL");
 
 // ============================================================
 // checkAvailability — plain async tool (no LangChain base class)
@@ -59,12 +62,11 @@ function slotToHour(slot: string): number {
 }
 
 export async function checkAvailability(args: CheckAvailabilityInput, businessId: string): Promise<string> {
-  console.log(
-    `\x1b[36m[TOOL] checkAvailability | date: ${args.date} service: ${args.service}\x1b[0m`
-  );
+  const toolLog = log.child({ tool: "checkAvailability", businessId });
+  toolLog.info("Checking availability", { date: args.date, service: args.service });
 
   if (!config.GOOGLE_SERVICE_ACCOUNT_EMAIL || !config.GOOGLE_PRIVATE_KEY || !config.GOOGLE_CALENDAR_ID) {
-    console.warn("[TOOL] checkAvailability — Google Calendar not configured, returning fallback slots");
+    toolLog.warn("Google Calendar not configured, returning fallback slots");
     return JSON.stringify({
       date: args.date,
       service: args.service,
@@ -120,12 +122,10 @@ export async function checkAvailability(args: CheckAvailabilityInput, businessId
       note: `${availableSlots.length} slots available for ${args.service} on ${args.date}. Book early to secure your preferred time.`,
     };
 
-    console.log(
-      `\x1b[36m[TOOL] checkAvailability | ${availableSlots.length} slots available\x1b[0m`
-    );
+    toolLog.info("Availability checked", { availableSlotsCount: availableSlots.length });
     return JSON.stringify(result);
   } catch (err) {
-    console.error("[TOOL] checkAvailability Google Calendar error:", err);
+    toolLog.error("Google Calendar error", { error: err instanceof Error ? err.message : String(err) });
     return JSON.stringify({
       date: args.date,
       service: args.service,

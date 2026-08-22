@@ -1,6 +1,9 @@
-import twilio from "twilio";
 import { config } from "../config/index.js";
-import { logAnalyticsEvent } from "../db/transcripts.js";
+import { analytics } from "../analytics/index.js";
+import { messagingProvider } from "../messaging/index.js";
+import { createLogger } from "../logger.js";
+
+const log = createLogger("TOOL");
 
 // ============================================================
 // sendFollowUp — plain async tool (no LangChain base class)
@@ -34,46 +37,33 @@ export const sendFollowUpDefinition = {
   },
 };
 
-import { getBusinessById } from "../db/businesses.js";
-
 export async function sendFollowUp(args: SendFollowUpInput, businessId: string): Promise<string> {
-  console.log(
-    `\x1b[36m[TOOL] sendFollowUp | to: ${args.customerPhone}\x1b[0m`
-  );
+  const toolLog = log.child({ tool: "sendFollowUp", recipient: args.customerPhone, businessId });
+  toolLog.info("Starting follow-up SMS tool");
 
-  void logAnalyticsEvent(null, "followup_sent", undefined, "sendFollowUp", {
-    recipient: args.customerPhone,
+  void analytics.trackEvent({
+    businessId,
+    eventType: "followup_sent",
+    toolName: "sendFollowUp",
+    metadata: { recipient: args.customerPhone },
   });
 
-  const business = await getBusinessById(businessId);
-  if (!business || !business.twilio_account_sid || !business.twilio_auth_token || !business.twilio_phone_number) {
-    console.warn("[TOOL] sendFollowUp — Twilio not configured for business, skipping SMS");
-    return JSON.stringify({ sent: false, error: "Twilio not configured for this business" });
-  }
-
   try {
-    const client = twilio(business.twilio_account_sid, business.twilio_auth_token);
-    const message = await client.messages.create({
-      body: args.message,
-      from: business.twilio_phone_number,
-      to: args.customerPhone,
-    });
+    const messageId = await messagingProvider.sendSms(businessId, args.customerPhone, args.message);
 
     const result = {
       sent: true,
-      messageId: message.sid,
+      messageId,
       recipient: args.customerPhone,
       preview: args.message.slice(0, 80) + (args.message.length > 80 ? "..." : ""),
       timestamp: new Date().toISOString(),
     };
 
-    console.log(
-      `\x1b[36m[TOOL] sendFollowUp | Sent SID: ${message.sid}\x1b[0m`
-    );
+    toolLog.info("Follow-up SMS sent successfully", { messageId });
     return JSON.stringify(result);
   } catch (err) {
     const errorMessage = err instanceof Error ? err.message : String(err);
-    console.error(`[TOOL] sendFollowUp Twilio error:`, errorMessage);
+    toolLog.error("Follow-up SMS failed", { error: errorMessage });
     return JSON.stringify({ sent: false, error: errorMessage });
   }
 }

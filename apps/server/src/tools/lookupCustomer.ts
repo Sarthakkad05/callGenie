@@ -1,5 +1,8 @@
-import { supabase } from "../db/supabase.js";
-import { logAnalyticsEvent } from "../db/transcripts.js";
+import { getCustomerByIdentifier } from "../db/customers.js";
+import { analytics } from "../analytics/index.js";
+import { createLogger } from "../logger.js";
+
+const log = createLogger("TOOL");
 
 // ============================================================
 // lookupCustomer — plain async tool (no LangChain base class)
@@ -28,39 +31,32 @@ export const lookupCustomerDefinition = {
 };
 
 export async function lookupCustomer(args: LookupCustomerInput, businessId: string): Promise<string> {
-  console.log(
-    `\x1b[36m[TOOL] lookupCustomer | identifier: ${args.identifier}\x1b[0m`
-  );
+  const toolLog = log.child({ tool: "lookupCustomer", businessId });
+  toolLog.info("Looking up customer", { identifier: args.identifier });
 
-  void logAnalyticsEvent(null, "tool_called", undefined, "lookupCustomer");
+  void analytics.trackEvent({
+    businessId,
+    eventType: "tool_called",
+    toolName: "lookupCustomer",
+  });
 
   try {
-    const { data, error } = await supabase
-      .from("customers")
-      .select("*")
-      .eq("business_id", businessId)
-      .or(`phone.eq.${args.identifier},email.eq.${args.identifier}`)
-      .maybeSingle();
-
-    if (error) {
-      console.error(`[TOOL] lookupCustomer Supabase error:`, error.message);
-      return JSON.stringify({ found: false, error: "Lookup failed" });
-    }
-
+    const data = await getCustomerByIdentifier(businessId, args.identifier);
+    
     if (!data) {
       const result = {
         found: false,
         message: `No customer record found for: ${args.identifier}. They may not be registered.`,
       };
-      console.log(`\x1b[36m[TOOL] lookupCustomer | NOT FOUND\x1b[0m`);
+      toolLog.debug("Customer not found", { identifier: args.identifier });
       return JSON.stringify(result);
     }
 
     const result = { found: true, ...data };
-    console.log(`\x1b[36m[TOOL] lookupCustomer | FOUND: ${data.name}\x1b[0m`);
+    toolLog.info("Customer found", { customerName: data.name });
     return JSON.stringify(result);
   } catch (err) {
-    console.error(`[TOOL] lookupCustomer unexpected error:`, err);
+    toolLog.error("Unexpected error", { error: err instanceof Error ? err.message : String(err) });
     return JSON.stringify({ found: false, error: "Lookup failed" });
   }
 }

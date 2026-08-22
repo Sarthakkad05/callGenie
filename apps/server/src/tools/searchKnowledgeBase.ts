@@ -1,10 +1,12 @@
 import OpenAI from "openai";
-import { supabase } from "../db/supabase.js";
+import { searchKnowledgeBaseDocuments, searchKnowledgeBaseKeywords, type KnowledgeBaseSearchResult } from "../db/knowledgeBase.js";
 import { config } from "../config/index.js";
+import { createLogger } from "../logger.js";
+
+const log = createLogger("TOOL");
 
 // ============================================================
-// searchKnowledgeBase — RAG tool using OpenAI SDK + Supabase
-// Replaces LangChain ragChain as a Realtime API function tool
+// searchKnowledgeBase — Hybrid RAG (Vector + Keyword BM25)
 // ============================================================
 
 export interface SearchKnowledgeBaseInput {
@@ -16,8 +18,8 @@ export const searchKnowledgeBaseDefinition = {
   name: "search_knowledge_base",
   description:
     "Search the business knowledge base for information about services, pricing, " +
-    "policies, FAQs, and business hours. Call this whenever the customer asks about " +
-    "the business, its offerings, policies, or any factual question.",
+    "policies, room rates, FAQs, and business hours. Call this whenever the customer asks about " +
+    "the business, its offerings, policies, room rates, or any factual question.",
   parameters: {
     type: "object",
     properties: {
@@ -33,54 +35,98 @@ export const searchKnowledgeBaseDefinition = {
 // Singleton OpenAI client for embeddings
 const openaiClient = new OpenAI({ apiKey: config.OPENAI_API_KEY });
 
+// LRU Embedding cache to avoid embedding API roundtrips on repeated query terms
+const embeddingCache = new Map<string, { embedding: number[]; ts: number }>();
+const MAX_CACHE_ENTRIES = 200;
+
 export async function searchKnowledgeBase(args: SearchKnowledgeBaseInput, businessId: string): Promise<string> {
-  console.log(
-    `\x1b[36m[TOOL] search_knowledge_base | query: "${args.query}"\x1b[0m`
-  );
+  const toolLog = log.child({ tool: "search_knowledge_base", businessId });
+  const startRagMs = Date.now();
+  toolLog.info("Searching knowledge base (Hybrid Search)", { query: args.query });
 
   try {
-    // Generate embedding using OpenAI SDK directly — zero LangChain dependency
-    const embeddingResponse = await openaiClient.embeddings.create({
-      model: "text-embedding-3-small",
-      input: args.query,
-    });
+    const normalizedQuery = args.query.trim().toLowerCase();
+    let queryEmbedding: number[] | undefined = undefined;
+    let embeddingMs = 0;
 
-    const queryEmbedding = embeddingResponse.data[0]?.embedding;
+    const cached = embeddingCache.get(normalizedQuery);
+    if (cached) {
+      queryEmbedding = cached.embedding;
+      toolLog.info("Embedding cache hit", { query: args.query });
+    } else {
+      const startEmbedMs = Date.now();
+      const embeddingResponse = await openaiClient.embeddings.create({
+        model: "text-embedding-3-small",
+        input: args.query,
+      });
+
+      queryEmbedding = embeddingResponse.data[0]?.embedding;
+      embeddingMs = Date.now() - startEmbedMs;
+
+      if (queryEmbedding) {
+        if (embeddingCache.size >= MAX_CACHE_ENTRIES) {
+          const oldestKey = embeddingCache.keys().next().value;
+          if (oldestKey) embeddingCache.delete(oldestKey);
+        }
+        embeddingCache.set(normalizedQuery, { embedding: queryEmbedding, ts: Date.now() });
+      }
+    }
+
     if (!queryEmbedding) {
       throw new Error("No embedding returned from OpenAI");
     }
 
-    // Call Supabase match_documents RPC (pgvector similarity search)
-    // p_business_id filters by the business_id column directly
-    const { data: results, error } = await supabase.rpc("match_documents", {
-      query_embedding: queryEmbedding,
-      match_count: 6,
-      filter: {},
-      p_business_id: businessId,
+    // Parallel execution: Vector search + Keyword BM25 search
+    const startSearchMs = Date.now();
+    const [vectorResults, keywordResults] = await Promise.all([
+      searchKnowledgeBaseDocuments(businessId, queryEmbedding, 4),
+      searchKnowledgeBaseKeywords(businessId, args.query, 4),
+    ]);
+    const searchLatencyMs = Date.now() - startSearchMs;
+
+    // ── Reciprocal Rank Fusion (RRF) Re-ranking ──────────────
+    const RRF_K = 60;
+    const scores = new Map<string, { doc: KnowledgeBaseSearchResult; score: number }>();
+
+    vectorResults.forEach((doc, rank) => {
+      const key = doc.content.slice(0, 100);
+      const prev = scores.get(key)?.score || 0;
+      scores.set(key, { doc, score: prev + 1 / (RRF_K + rank + 1) });
     });
 
-    if (error) {
-      console.error("[TOOL] search_knowledge_base Supabase RPC error:", error.message);
-      return JSON.stringify({ results: "", found: false, error: "Search failed" });
-    }
+    keywordResults.forEach((doc, rank) => {
+      const key = doc.content.slice(0, 100);
+      const prev = scores.get(key)?.score || 0;
+      scores.set(key, { doc, score: prev + 1 / (RRF_K + rank + 1) });
+    });
 
-    if (!results || results.length === 0) {
-      console.log(`\x1b[36m[TOOL] search_knowledge_base | No results found\x1b[0m`);
+    const rankedDocs = Array.from(scores.values())
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 3)
+      .map((item) => item.doc);
+
+    if (rankedDocs.length === 0) {
+      toolLog.info("No RAG results found", { totalRagMs: Date.now() - startRagMs });
       return JSON.stringify({ results: "", found: false });
     }
 
-    // Join the content of matched documents
-    const formattedContent = (results as Array<{ content: string }>)
-      .map((r) => r.content)
-      .join("\n\n---\n\n");
+    // Join top ranked content blocks
+    const formattedContent = rankedDocs.map((r) => r.content).join("\n\n---\n\n");
+    const totalRagMs = Date.now() - startRagMs;
 
-    console.log(
-      `\x1b[36m[TOOL] search_knowledge_base | Found ${results.length} chunks\x1b[0m`
-    );
+    toolLog.info("Hybrid RAG search successful", {
+      vectorMatches: vectorResults.length,
+      keywordMatches: keywordResults.length,
+      finalRanked: rankedDocs.length,
+      embeddingMs,
+      searchLatencyMs,
+      totalRagMs,
+    });
+
     return JSON.stringify({ results: formattedContent, found: true });
   } catch (err) {
     const errorMessage = err instanceof Error ? err.message : String(err);
-    console.error("[TOOL] search_knowledge_base error:", errorMessage);
+    toolLog.error("Hybrid search failed", { error: errorMessage });
     return JSON.stringify({ results: "", found: false, error: "Search failed" });
   }
 }

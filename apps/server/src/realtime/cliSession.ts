@@ -32,6 +32,10 @@ export class CLISession {
 
     this.client = new RealtimeClient({
       sessionId: this.sessionId,
+      // CLI mode has no business context — tools won't be called in text mode
+      businessId: "cli",
+      // Empty session config: CLI uses default model settings, no audio format needed
+      sessionConfig: {},
 
       // No audio output in CLI mode — text transcripts only
       onAudioDelta: () => {},

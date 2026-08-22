@@ -55,6 +55,64 @@ export function mulawToLinear16(mulawBuffer: Buffer): Buffer {
 }
 
 /**
+ * Convert a linear16 PCM audio Buffer to mulaw-encoded Buffer.
+ * Output: Buffer of 8-bit mulaw encoded integers.
+ * Used for transcoding audio back to Twilio's expected format.
+ */
+export function linear16ToMulaw(pcmBuffer: Buffer): Buffer {
+  const BIAS = 0x84;
+  const CLIP = 32635;
+  const mulaw = Buffer.allocUnsafe(pcmBuffer.length / 2);
+  
+  for (let i = 0; i < pcmBuffer.length; i += 2) {
+    let sample = pcmBuffer.readInt16LE(i);
+    
+    // clip to avoid overflow
+    if (sample > CLIP) sample = CLIP;
+    else if (sample < -CLIP) sample = -CLIP;
+    
+    const sign = (sample >> 8) & 0x80;
+    if (sign !== 0) sample = -sample;
+    
+    sample += BIAS;
+    
+    let exponent = 7;
+    for (let expMask = 0x4000; (sample & expMask) === 0 && exponent > 0; exponent--, expMask >>= 1) {}
+    
+    const mantissa = (sample >> (exponent + 3)) & 0x0F;
+    const ulawByte = ~(sign | (exponent << 4) | mantissa);
+    
+    mulaw[i / 2] = ulawByte;
+  }
+  return mulaw;
+}
+
+/**
+ * Create a standard 44-byte WAV header for raw PCM audio.
+ */
+export function createWavHeader(dataLength: number, sampleRate: number): Buffer {
+  const buffer = Buffer.alloc(44);
+  // RIFF chunk descriptor
+  buffer.write("RIFF", 0);
+  buffer.writeUInt32LE(36 + dataLength, 4); // ChunkSize
+  buffer.write("WAVE", 8);
+  // fmt sub-chunk
+  buffer.write("fmt ", 12);
+  buffer.writeUInt32LE(16, 16); // Subchunk1Size (16 for PCM)
+  buffer.writeUInt16LE(1, 20);  // AudioFormat (1 for PCM)
+  buffer.writeUInt16LE(1, 22);  // NumChannels (1 channel)
+  buffer.writeUInt32LE(sampleRate, 24); // SampleRate
+  buffer.writeUInt32LE(sampleRate * 2, 28); // ByteRate (SampleRate * NumChannels * BitsPerSample/8)
+  buffer.writeUInt16LE(2, 32);  // BlockAlign
+  buffer.writeUInt16LE(16, 34); // BitsPerSample
+  // data sub-chunk
+  buffer.write("data", 36);
+  buffer.writeUInt32LE(dataLength, 40); // Subchunk2Size
+  
+  return buffer;
+}
+
+/**
  * Build a TwiML XML response that:
  *  1. Says a greeting to the caller
  *  2. Opens a Media Stream WebSocket to websocketUrl

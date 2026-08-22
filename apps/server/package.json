@@ -10,6 +10,9 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "seed": "tsx src/scripts/seedDocs.ts",
+    "call": "tsx src/scripts/outboundCall.ts",
+    "call:realtime": "tsx src/scripts/outboundCall.ts --engine=openai",
+    "call:sarvam": "tsx src/scripts/outboundCall.ts --engine=sarvam",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src --ext .ts"
   },

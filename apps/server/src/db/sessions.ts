@@ -1,5 +1,8 @@
 import type { SessionState } from "@ai-call-agent/shared";
 import { supabase } from "./supabase.js";
+import { createLogger } from "../logger.js";
+
+const log = createLogger("DB");
 
 // ============================================================
 // Session helpers
@@ -25,7 +28,7 @@ export async function upsertSession(
   );
 
   if (error) {
-    console.error(`[DB] Failed to upsert session ${sessionId}:`, error.message);
+    log.error("Failed to upsert session", { error: error.message, sessionId });
   }
 }
 
